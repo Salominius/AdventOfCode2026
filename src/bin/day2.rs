@@ -1,36 +1,31 @@
-fn solve(s: &str) -> [i64; 2] {
-  let positions = std::collections::HashMap::from([
-    ('r', 0),
-    ('o', 1),
-    ('y', 2),
-    ('g', 3),
-    ('b', 4),
-    ('v', 5)
-  ]);
+fn solve(input: &str) -> [u64; 2] {
+  let colors = input.trim().as_bytes();
+  let (mut pos, mut distance, mut min_non_red) = (0, 0, 6);
+  
+  for &c in colors {
+    let next_pos = match c {
+      b'r' => 0,
+      b'o' => 1,
+      b'y' => 2,
+      b'g' => 3,
+      b'b' => 4,
+      b'v' => 5,
+      _ => panic!("invalid color: {:?}", c as char),
+    };
 
-  let mut pos: i64 = 0;
-  let mut distance: i64 = 0;
-  for c in s.trim().chars() {
-    let next_pos = positions.get(&c).copied().unwrap();
-    distance += (next_pos - pos).rem_euclid(6);
-    distance += if next_pos == pos { 6 } else { 0 };
+    if next_pos != 0 {
+      min_non_red = min_non_red.min(next_pos);
+    }
+
+    distance += (next_pos + 5 - pos) % 6 + 1;
     pos = next_pos;
   }
-
-  let mut longest_distane: i64 = s.trim().len() as i64 * 6 - 5;
-  for c in "oygbv".chars() {
-    if s.trim().contains(c) {
-      break;
-    }
-    longest_distane += 1;
-  }
-
-  [distance, longest_distane]
+  [distance, 6 * colors.len() as u64 + min_non_red - 6]
 }
 
 fn main() {
   let input = std::fs::read_to_string("input.txt").unwrap();
-  let [p1,p2] = solve(&input);
-  println!("Distance traveled: {}", p1);
-  println!("Longest possible distance: {}", p2);
+  let [distance, longest] = solve(&input);
+  println!("Distance traveled: {distance}");
+  println!("Longest possible distance: {longest}");
 }
