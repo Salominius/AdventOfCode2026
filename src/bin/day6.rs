@@ -1,6 +1,8 @@
 use std::collections::{hash_map::Entry, HashMap, HashSet, VecDeque};
 
-fn parse(input: &str) -> HashMap<&str, Vec<&str>> {
+type Graph<'a> = HashMap<&'a str, Vec<&'a str>>;
+
+fn parse(input: &str) -> Graph<'_> {
   let mut connections = HashMap::<&str, Vec<&str>>::new();
   for line in input.lines() {
     let (l, rs) = line.split_once('-').unwrap();
@@ -12,12 +14,12 @@ fn parse(input: &str) -> HashMap<&str, Vec<&str>> {
   connections
 }
 
-fn center<'a>(connections: &HashMap<&'a str, Vec<&'a str>>) -> &'a str {
-  let corners: Vec<&str> = connections
-    .iter()
-    .filter(|(_, v)| v.len() == 2)
-    .map(|(k, _)| *k)
-    .collect();
+fn corners<'a>(connections: &Graph<'a>) -> Vec<&'a str> {
+  connections.iter().filter(|(_, v)| v.len() == 2).map(|(k, _)| *k).collect()
+}
+
+fn center<'a>(connections: &Graph<'a>) -> &'a str {
+  let corners = corners(connections);
   let mut seen: HashSet<&str> = corners.iter().copied().collect();
   let mut queue: VecDeque<&str> = corners.iter().copied().collect();
   let mut last = "";
@@ -32,7 +34,7 @@ fn center<'a>(connections: &HashMap<&'a str, Vec<&'a str>>) -> &'a str {
   last
 }
 
-fn distances<'a>(connections: &HashMap<&'a str, Vec<&'a str>>, start: &'a str) -> HashMap<&'a str, i32> {
+fn distances<'a>(connections: &Graph<'a>, start: &'a str) -> HashMap<&'a str, i32> {
   let mut dist = HashMap::from([(start, 0)]);
   let mut queue = VecDeque::from([start]);
   while let Some(node) = queue.pop_front() {
@@ -47,21 +49,42 @@ fn distances<'a>(connections: &HashMap<&'a str, Vec<&'a str>>, start: &'a str) -
   dist
 }
 
-fn part2(connections: &HashMap<&str, Vec<&str>>, known: &[(&str, (i32, i32))], target: &str) -> (i32, i32) {
-  let dist = distances(connections, target);
-  let anchors: Vec<((i32, i32), i32)> = known.iter().map(|&(name, pos)| (pos, dist[name])).collect();
+/// Grid coordinates of every node, in a frame with one corner at (0, 0).
+fn coordinates<'a>(connections: &Graph<'a>) -> HashMap<&'a str, (i32, i32)> {
+  let corners = corners(connections);
+  let a_distances = distances(connections, corners[0]);
+  let b = *corners[1..].iter().min_by_key(|&&c| a_distances[c]).unwrap();
+  let b_distances = distances(connections, b);
+  let w = a_distances[b];
+  // For every node:
+  // * a_distances[node] = x + y 
+  // * b_distances[node] = (w - x) + y
+  // => 2 equations, 2 unknowns: x = (a - b + w) / 2, y = (a + b - w) / 2 
+  connections.keys().map(|&n| (n, ((a_distances[n] - b_distances[n] + w) / 2, (a_distances[n] + b_distances[n] - w) / 2))).collect()
+}
 
-  let ((x0, y0), d0) = anchors[0];
-  let candidates: Vec<(i32, i32)> = (-d0..=d0)
-    .flat_map(|dx| {
-      let dy = d0 - dx.abs();
-      [(x0 + dx, y0 + dy), (x0 + dx, y0 - dy)]
+/// Applies a rotation and/or reflection to the coordinates. The transformation is encoded in the bits of `s`:
+/// bit 0 mirrors x, bit 1 mirrors y, bit 2 swaps the axes.
+fn transform(s: u8, (x, y): (i32, i32)) -> (i32, i32) {
+  let x = if s & 1 != 0 { -x } else { x };
+  let y = if s & 2 != 0 { -y } else { y };
+  if s & 4 != 0 { (y, x) } else { (x, y) }
+}
+
+fn part2(connections: &Graph, known: &[(&str, (i32, i32))], target: &str) -> (i32, i32) {
+  let positions = coordinates(connections);
+  let (anchor, (anchor_x, anchor_y)) = known[0];
+  (0..8)
+    .find_map(|s| {
+      let (t_anchor_x, t_anchor_y) = transform(s, positions[anchor]);
+      let (dx, dy) = (anchor_x - t_anchor_x, anchor_y - t_anchor_y);
+      let locate = |node: &str| {
+        let (x, y) = transform(s, positions[node]);
+        (x + dx, y + dy)
+      };
+      known.iter().all(|&(node, pos)| locate(node) == pos).then(|| locate(target))
     })
-    .filter(|&(x, y)| anchors.iter().all(|&((ax, ay), d)| (x - ax).abs() + (y - ay).abs() == d))
-    .collect();
-  
-  println!("Candidates: {:?}", candidates);
-  candidates[0]
+    .expect("no rotation or reflection matches the known positions")
 }
 
 fn main() {
