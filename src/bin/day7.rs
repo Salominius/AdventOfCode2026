@@ -1,73 +1,110 @@
+use derive_more::{DivAssign, Mul, SubAssign};
 use std::collections::HashMap;
-use std::ops::Add;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+const EPS: f64 = 1e-9;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, SubAssign, Mul, DivAssign)]
 struct Pos {
   x: f64,
   y: f64,
 }
 
-impl Add for Pos {
-  type Output = Pos;
-  fn add(self, o: Pos) -> Pos {
-    Pos { x: self.x + o.x, y: self.y + o.y }
-  }
-}
-
 impl Pos {
-  fn midpoint(self, o: Pos) -> Pos {
-    Pos { x: (self.x + o.x) / 2.0, y: (self.y + o.y) / 2.0 }
+  fn parse(s: &str) -> Pos {
+    let (x, y) = s.split_once(',').unwrap();
+    Pos { x: x.parse().unwrap(), y: y.parse().unwrap() }
   }
 }
 
+/// Linear equation: `sum(coefficient * variable) = rhs`.
 #[derive(Debug, Clone)]
-enum Def {
-  At(Pos),
-  Offset { from: String, delta: Pos },
-  Between(String, String),
+struct Equation {
+  row: HashMap<String, f64>, // Variable -> Coefficient
+  rhs: Pos,
 }
 
-fn pair(s: &str) -> Pos {
-  let (x, y) = s.split_once(',').unwrap();
-  Pos { x: x.parse().unwrap(), y: y.parse().unwrap() }
-}
-
-fn parse(input: &str) -> HashMap<String, Def> {
-  let res = input
-    .lines()
-    .map(|line| {
-      let w: Vec<&str> = line.split_whitespace().collect();
-      let def = match w[..] {
-        [_, "is", "at", p] => Def::At(pair(p)),
-        [_, "is", d, "from", f] => Def::Offset { from: f.into(), delta: pair(d) },
-        [_, "is", "between", a, "and", b] => Def::Between(a.into(), b.into()),
-        _ => panic!("bad line: {line}"),
-      };
-      (w[0].into(), def)
-    })
-    .collect();
-  res
-}
-
-fn resolve(id: &str, defs: &HashMap<String, Def>, cache: &mut HashMap<String, Pos>) -> Pos {
-  if let Some(&p) = cache.get(id) {
-    return p;
+impl Equation {
+  /// Builds an equation from (variable, coefficient) pairs; repeated variables add up.
+  fn new(terms: &[(&str, f64)], rhs: Pos) -> Equation {
+    let mut row = HashMap::new();
+    for &(v, k) in terms {
+      *row.entry(v.into()).or_default() += k;
+    }
+    Equation { row, rhs }
   }
-  let pos = match &defs[id] {
-    Def::At(p) => *p,
-    Def::Offset { from, delta } => resolve(from, defs, cache) + *delta,
-    Def::Between(a, b) => resolve(a, defs, cache).midpoint(resolve(b, defs, cache)),
-  };
-  cache.insert(id.into(), pos);
-  pos
+
+  fn parse(line: &str) -> Equation {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w[..] {
+      [x, "is", "at", p] => Equation::new(&[(x, 1.0)], Pos::parse(p)), // x = p
+      [x, "is", d, "from", f] => Equation::new(&[(x, 1.0), (f, -1.0)], Pos::parse(d)), // x - f = d
+      [m, "is", "between", a, "and", b] => Equation::new(&[(m, 2.0), (a, -1.0), (b, -1.0)], Pos::default()), // 2m - a - b = 0
+      _ => panic!("bad line: {line}"),
+    }
+  }
+
+  /// self -= k * other
+  fn sub_scaled(&mut self, k: f64, other: &Equation) {
+    for (v, c) in &other.row {
+      *self.row.entry(v.clone()).or_default() -= k * c;
+    }
+    self.row.retain(|_, c| c.abs() > EPS);
+    self.rhs -= other.rhs * k;
+  }
+}
+
+/// Divides the whole equation by `k`.
+impl std::ops::DivAssign<f64> for Equation {
+  fn div_assign(&mut self, k: f64) {
+    self.row.values_mut().for_each(|c| *c /= k);
+    self.rhs /= k;
+  }
+}
+
+/// Incremental Gauss-Jordan elimination.
+/// `pivots[v]` is an equation with coefficient 1 for `v` and 0 for every other pivot variable.
+#[derive(Default)]
+struct System {
+  pivots: HashMap<String, Equation>,
+}
+
+impl System {
+  fn add(&mut self, mut eq: Equation) {
+    // eliminate all existing pivots from the new equation
+    for (v, k) in eq.row.clone() {
+      if let Some(p) = self.pivots.get(&v) {
+        eq.sub_scaled(k, p);
+      }
+    }
+
+    // normalize on a new pivot; if nothing is left, the equation was redundant
+    let Some(v) = eq.row.iter().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|(v, _)| v.clone()) else {
+      return;
+    };
+    eq /= eq.row[&v];
+
+    // eliminate the new pivot from all existing equations
+    for p in self.pivots.values_mut() {
+      if let Some(&c) = p.row.get(&v) {
+        p.sub_scaled(c, &eq);
+      }
+    }
+    self.pivots.insert(v, eq);
+  }
+
+  /// A variable is known once its equation contains nothing but itself.
+  fn get(&self, v: &str) -> Option<Pos> {
+    self.pivots.get(v).filter(|p| p.row.len() == 1).map(|p| p.rhs)
+  }
 }
 
 fn main() {
   let input = std::fs::read_to_string("input.txt").unwrap();
-  let defs = parse(&input);
-  let mut cache = HashMap::new();
-  let shovel = resolve("SHOVEL", &defs, &mut cache);
-  let x = resolve("X", &defs, &mut cache);
-  println!("SHOVEL at {},{}", shovel.x, shovel.y);
-  println!("X at {},{}", x.x, x.y);
+  let mut sys = System::default();
+  input.lines().for_each(|line| sys.add(Equation::parse(line)));
+
+  for id in ["SHOVEL", "X"] {
+    let p = sys.get(id).unwrap();
+    println!("{id} at {},{}", p.x, p.y);
+  }
 }
